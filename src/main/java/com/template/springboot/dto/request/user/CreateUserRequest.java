@@ -1,0 +1,33 @@
+package com.template.springboot.dto.request.user;
+
+import com.template.springboot.enums.Role;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import lombok.Data;
+
+@Data
+public class CreateUserRequest {
+
+    @NotBlank(message = "Username is required")
+    @Size(min = 3, max = 50)
+    @Pattern(regexp = "^[a-zA-Z0-9_]+$", message = "Username can only contain letters, numbers and underscores")
+    private String username;
+
+    @NotBlank(message = "Email is required")
+    @Email(message = "Invalid email format")
+    private String email;
+
+    @NotBlank(message = "Password is required")
+    @Size(min = 8, max = 100)
+    private String password;
+
+    @NotBlank(message = "Full name is required")
+    @Size(max = 100)
+    private String fullName;
+
+    private String phone;
+    private String avatarUrl;
+    private Role role;
+}

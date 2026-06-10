@@ -25,6 +25,8 @@ public class ProductServiceImpl implements ProductService {
     private final ProductRepository productRepository;
     private final ProductMapper productMapper;
 
+    // ── Read operations ───────────────────────────────────────────────────────
+
     @Override
     @Transactional(readOnly = true)
     public PageResponse<ProductResponse> getAllProducts(Pageable pageable) {
@@ -64,36 +66,45 @@ public class ProductServiceImpl implements ProductService {
         return productMapper.toResponse(product);
     }
 
+    // ── Write operations ──────────────────────────────────────────────────────
+
     @Override
     @Transactional
     public ProductResponse createProduct(CreateProductRequest request) {
         Product product = productMapper.toEntity(request);
         product = productRepository.save(product);
-        log.info("Product created: {} (id={})", product.getName(), product.getId());
+        log.info("Product created: name='{}', id={}", product.getName(), product.getId());
         return productMapper.toResponse(product);
     }
 
     @Override
     @Transactional
     public ProductResponse updateProduct(Long id, UpdateProductRequest request) {
-        Product product = productRepository.findById(id)
-                .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND,
-                        "Product not found with id: " + id));
+        Product product = findActiveById(id);
         productMapper.updateEntity(request, product);
         product = productRepository.save(product);
-        log.info("Product updated: {} (id={})", product.getName(), product.getId());
+        log.info("Product updated: name='{}', id={}", product.getName(), product.getId());
         return productMapper.toResponse(product);
     }
 
     @Override
     @Transactional
     public void deleteProduct(Long id) {
-        Product product = productRepository.findById(id)
-                .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND,
-                        "Product not found with id: " + id));
-        // Soft delete
+        Product product = findActiveById(id);
         product.setActive(false);
         productRepository.save(product);
-        log.info("Product soft-deleted: {}", id);
+        log.info("Product soft-deleted: id={}", id);
+    }
+
+    // ── Private helpers ───────────────────────────────────────────────────────
+
+    /**
+     * Finds a product by ID among active (not soft-deleted) products.
+     * Prevents operating on already-deleted resources.
+     */
+    private Product findActiveById(Long id) {
+        return productRepository.findByIdAndActiveTrue(id)
+                .orElseThrow(() -> new AppException(ErrorCode.PRODUCT_NOT_FOUND,
+                        "Product not found with id: " + id));
     }
 }

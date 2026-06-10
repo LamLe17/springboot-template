@@ -1,10 +1,10 @@
 package com.template.springboot.service.auth.impl;
 
+import com.template.springboot.config.JwtProperties;
 import com.template.springboot.dto.request.auth.LoginRequest;
 import com.template.springboot.dto.request.auth.RefreshTokenRequest;
 import com.template.springboot.dto.request.auth.RegisterRequest;
 import com.template.springboot.dto.response.AuthResponse;
-import com.template.springboot.dto.response.UserResponse;
 import com.template.springboot.entity.RefreshToken;
 import com.template.springboot.entity.User;
 import com.template.springboot.enums.Role;
@@ -36,18 +36,14 @@ public class AuthServiceImpl implements AuthService {
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider tokenProvider;
+    private final JwtProperties jwtProperties;
     private final AuthenticationManager authenticationManager;
     private final UserMapper userMapper;
 
     @Override
     @Transactional
     public AuthResponse register(RegisterRequest request) {
-        if (userRepository.existsByUsername(request.getUsername())) {
-            throw new AppException(ErrorCode.USERNAME_ALREADY_EXISTS);
-        }
-        if (userRepository.existsByEmail(request.getEmail())) {
-            throw new AppException(ErrorCode.EMAIL_ALREADY_EXISTS);
-        }
+        validateUserDoesNotExist(request.getUsername(), request.getEmail());
 
         User user = User.builder()
                 .username(request.getUsername())
@@ -60,15 +56,9 @@ public class AuthServiceImpl implements AuthService {
                 .build();
 
         user = userRepository.save(user);
-        log.info("New user registered: {}", user.getUsername());
+        log.info("New user registered: username={}", user.getUsername());
 
-        UserPrincipal userPrincipal = UserPrincipal.create(user);
-        String accessToken = tokenProvider.generateAccessToken(userPrincipal);
-        String refreshTokenStr = tokenProvider.generateRefreshToken(userPrincipal);
-
-        saveRefreshToken(user, refreshTokenStr);
-
-        return buildAuthResponse(accessToken, refreshTokenStr, user);
+        return issueTokenPair(user);
     }
 
     @Override
@@ -81,80 +71,98 @@ public class AuthServiceImpl implements AuthService {
                 )
         );
 
-        UserPrincipal userPrincipal = (UserPrincipal) authentication.getPrincipal();
-        User user = userRepository.findById(userPrincipal.getId())
+        UserPrincipal principal = (UserPrincipal) authentication.getPrincipal();
+        User user = userRepository.findById(principal.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.USER_NOT_FOUND));
 
-        // Revoke old refresh tokens
+        // Revoke all existing tokens to enforce single-session per login
         refreshTokenRepository.revokeAllUserTokens(user);
 
-        String accessToken = tokenProvider.generateAccessToken(userPrincipal);
-        String refreshTokenStr = tokenProvider.generateRefreshToken(userPrincipal);
-        saveRefreshToken(user, refreshTokenStr);
-
-        log.info("User logged in: {}", user.getUsername());
-        return buildAuthResponse(accessToken, refreshTokenStr, user);
+        log.info("User logged in: username={}", user.getUsername());
+        return issueTokenPair(user);
     }
 
     @Override
     @Transactional
     public AuthResponse refreshToken(RefreshTokenRequest request) {
-        RefreshToken refreshToken = refreshTokenRepository
+        RefreshToken stored = refreshTokenRepository
                 .findByToken(request.getRefreshToken())
                 .orElseThrow(() -> new AppException(ErrorCode.REFRESH_TOKEN_INVALID));
 
-        if (refreshToken.isRevoked()) {
-            throw new AppException(ErrorCode.REFRESH_TOKEN_INVALID, "Refresh token has been revoked");
-        }
-        if (refreshToken.isExpired()) {
-            throw new AppException(ErrorCode.REFRESH_TOKEN_INVALID, "Refresh token has expired");
-        }
+        validateRefreshToken(stored);
 
-        User user = refreshToken.getUser();
+        // Rotate: revoke the old token and issue a fresh pair
+        stored.setRevoked(true);
+        refreshTokenRepository.save(stored);
 
-        // Rotate refresh token
-        refreshToken.setRevoked(true);
-        refreshTokenRepository.save(refreshToken);
-
-        UserPrincipal userPrincipal = UserPrincipal.create(user);
-        String newAccessToken = tokenProvider.generateAccessToken(userPrincipal);
-        String newRefreshTokenStr = tokenProvider.generateRefreshToken(userPrincipal);
-        saveRefreshToken(user, newRefreshTokenStr);
-
-        log.info("Tokens refreshed for user: {}", user.getUsername());
-        return buildAuthResponse(newAccessToken, newRefreshTokenStr, user);
+        log.info("Tokens rotated for user id={}", stored.getUser().getId());
+        return issueTokenPair(stored.getUser());
     }
 
     @Override
     @Transactional
-    public void logout(String refreshToken) {
-        refreshTokenRepository.findByToken(refreshToken).ifPresent(token -> {
-            token.setRevoked(true);
-            refreshTokenRepository.save(token);
-            log.info("User logged out, token revoked for user id: {}", token.getUser().getId());
-        });
+    public void logout(String refreshTokenValue) {
+        refreshTokenRepository.findByToken(refreshTokenValue).ifPresentOrElse(
+                token -> {
+                    token.setRevoked(true);
+                    refreshTokenRepository.save(token);
+                    log.info("Logout: refresh token revoked for user id={}", token.getUser().getId());
+                },
+                () -> log.warn("Logout attempted with unknown refresh token")
+        );
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
 
-    private void saveRefreshToken(User user, String tokenValue) {
-        RefreshToken refreshToken = RefreshToken.builder()
-                .token(tokenValue)
-                .user(user)
-                .expiresAt(LocalDateTime.now().plusSeconds(
-                        tokenProvider.getRefreshTokenExpirationMs() / 1000))
-                .revoked(false)
-                .build();
-        refreshTokenRepository.save(refreshToken);
-    }
+    /**
+     * Generates a new access + refresh token pair, persists the refresh token,
+     * and builds the {@link AuthResponse}.
+     */
+    private AuthResponse issueTokenPair(User user) {
+        UserPrincipal principal = UserPrincipal.create(user);
+        String accessToken  = tokenProvider.generateAccessToken(principal);
+        String refreshToken = tokenProvider.generateRefreshToken(principal);
 
-    private AuthResponse buildAuthResponse(String accessToken, String refreshToken, User user) {
+        persistRefreshToken(user, refreshToken);
+
         return AuthResponse.builder()
                 .accessToken(accessToken)
                 .refreshToken(refreshToken)
                 .tokenType("Bearer")
-                .expiresIn(tokenProvider.getAccessTokenExpirationMs() / 1000)
+                .expiresIn(jwtProperties.getAccessTokenExpirationMs() / 1_000)
                 .user(userMapper.toResponse(user))
                 .build();
+    }
+
+    private void persistRefreshToken(User user, String tokenValue) {
+        LocalDateTime expiresAt = LocalDateTime.now()
+                .plusSeconds(jwtProperties.getRefreshTokenExpirationMs() / 1_000);
+
+        RefreshToken refreshToken = RefreshToken.builder()
+                .token(tokenValue)
+                .user(user)
+                .expiresAt(expiresAt)
+                .revoked(false)
+                .build();
+
+        refreshTokenRepository.save(refreshToken);
+    }
+
+    private void validateUserDoesNotExist(String username, String email) {
+        if (userRepository.existsByUsername(username)) {
+            throw new AppException(ErrorCode.USERNAME_ALREADY_EXISTS);
+        }
+        if (userRepository.existsByEmail(email)) {
+            throw new AppException(ErrorCode.EMAIL_ALREADY_EXISTS);
+        }
+    }
+
+    private void validateRefreshToken(RefreshToken token) {
+        if (token.isRevoked()) {
+            throw new AppException(ErrorCode.REFRESH_TOKEN_INVALID, "Refresh token has been revoked");
+        }
+        if (token.isExpired()) {
+            throw new AppException(ErrorCode.REFRESH_TOKEN_INVALID, "Refresh token has expired");
+        }
     }
 }

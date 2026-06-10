@@ -13,6 +13,8 @@ public interface UserMapper {
     UserResponse toResponse(User user);
 
     @Mapping(target = "id", ignore = true)
+    @Mapping(target = "password", ignore = true)   // encoded separately in service layer
+    @Mapping(target = "role", ignore = true)        // set explicitly in service layer
     @Mapping(target = "enabled", constant = "true")
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "updatedAt", ignore = true)

@@ -1,112 +1,108 @@
 package com.template.springboot.security;
 
+import com.template.springboot.config.JwtProperties;
 import io.jsonwebtoken.*;
 import io.jsonwebtoken.io.Decoders;
 import io.jsonwebtoken.security.Keys;
+import jakarta.annotation.PostConstruct;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.SecretKey;
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
-import java.util.stream.Collectors;
 
+/**
+ * Handles JWT token creation and validation.
+ *
+ * <p>Uses JJWT 0.12.x API with HMAC-SHA key and {@link JwtParser}
+ * cached at startup.
+ * Access tokens carry user id, username, email and roles as claims.
+ * Refresh tokens are minimal (subject + type claim) and stored in the DB.
+ */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class JwtTokenProvider {
 
-    @Value("${jwt.secret}")
-    private String jwtSecret;
+    private final JwtProperties jwtProperties;
 
-    @Value("${jwt.access-token-expiration-ms}")
-    private long accessTokenExpirationMs;
+    /** Cached once at startup to avoid repeated Base64 decoding. */
+    private SecretKey signingKey;
 
-    @Value("${jwt.refresh-token-expiration-ms}")
-    private long refreshTokenExpirationMs;
+    /** Cached parser — thread-safe and expensive to build. */
+    private JwtParser jwtParser;
 
-    private SecretKey getSigningKey() {
-        byte[] keyBytes = Decoders.BASE64.decode(jwtSecret);
-        return Keys.hmacShaKeyFor(keyBytes);
+    @PostConstruct
+    void init() {
+        byte[] keyBytes = Decoders.BASE64.decode(jwtProperties.getSecret());
+        this.signingKey = Keys.hmacShaKeyFor(keyBytes);
+        this.jwtParser = Jwts.parser().verifyWith(signingKey).build();
     }
 
-    // ── Generate Tokens ───────────────────────────────────────────────────────
+    // ── Token generation ──────────────────────────────────────────────────────
 
-    public String generateAccessToken(Authentication authentication) {
-        UserPrincipal userPrincipal = (UserPrincipal) authentication.getPrincipal();
-        return generateAccessToken(userPrincipal);
-    }
-
-    public String generateAccessToken(UserPrincipal userPrincipal) {
-        List<String> roles = userPrincipal.getAuthorities().stream()
+    public String generateAccessToken(UserPrincipal principal) {
+        Instant now = Instant.now();
+        List<String> roles = principal.getAuthorities().stream()
                 .map(GrantedAuthority::getAuthority)
-                .collect(Collectors.toList());
+                .toList();
 
         return Jwts.builder()
-                .subject(String.valueOf(userPrincipal.getId()))
-                .claim("username", userPrincipal.getUsername())
-                .claim("email", userPrincipal.getEmail())
+                .subject(String.valueOf(principal.getId()))
+                .claim("username", principal.getUsername())
+                .claim("email", principal.getEmail())
                 .claim("roles", roles)
-                .issuedAt(new Date())
-                .expiration(new Date(System.currentTimeMillis() + accessTokenExpirationMs))
-                .signWith(getSigningKey())
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusMillis(jwtProperties.getAccessTokenExpirationMs())))
+                .signWith(signingKey)
                 .compact();
     }
 
-    public String generateRefreshToken(UserPrincipal userPrincipal) {
+    public String generateRefreshToken(UserPrincipal principal) {
+        Instant now = Instant.now();
         return Jwts.builder()
-                .subject(String.valueOf(userPrincipal.getId()))
+                .subject(String.valueOf(principal.getId()))
                 .claim("type", "refresh")
-                .issuedAt(new Date())
-                .expiration(new Date(System.currentTimeMillis() + refreshTokenExpirationMs))
-                .signWith(getSigningKey())
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusMillis(jwtProperties.getRefreshTokenExpirationMs())))
+                .signWith(signingKey)
                 .compact();
     }
 
-    // ── Parse & Validate ─────────────────────────────────────────────────────
-
-    public Claims extractAllClaims(String token) {
-        return Jwts.parser()
-                .verifyWith(getSigningKey())
-                .build()
-                .parseSignedClaims(token)
-                .getPayload();
-    }
+    // ── Token parsing ─────────────────────────────────────────────────────────
 
     public Long extractUserId(String token) {
-        return Long.parseLong(extractAllClaims(token).getSubject());
+        return Long.parseLong(parseClaims(token).getSubject());
     }
 
-    public String extractUsername(String token) {
-        return extractAllClaims(token).get("username", String.class);
-    }
-
+    /**
+     * Returns {@code true} when the token is structurally valid, signed
+     * correctly, and not expired.  Any parsing failure is logged at WARN level
+     * because it is expected behaviour (expired / tampered tokens).
+     */
     public boolean validateToken(String token) {
         try {
-            Jwts.parser()
-                    .verifyWith(getSigningKey())
-                    .build()
-                    .parseSignedClaims(token);
+            parseClaims(token);
             return true;
         } catch (MalformedJwtException ex) {
-            log.error("Invalid JWT token: {}", ex.getMessage());
+            log.warn("Malformed JWT token: {}", ex.getMessage());
         } catch (ExpiredJwtException ex) {
-            log.error("JWT token is expired: {}", ex.getMessage());
+            log.warn("Expired JWT token: {}", ex.getMessage());
         } catch (UnsupportedJwtException ex) {
-            log.error("JWT token is unsupported: {}", ex.getMessage());
+            log.warn("Unsupported JWT token: {}", ex.getMessage());
         } catch (IllegalArgumentException ex) {
-            log.error("JWT claims string is empty: {}", ex.getMessage());
+            log.warn("Empty JWT claims string: {}", ex.getMessage());
         }
         return false;
     }
 
-    public long getAccessTokenExpirationMs() {
-        return accessTokenExpirationMs;
-    }
+    // ── Private helpers ───────────────────────────────────────────────────────
 
-    public long getRefreshTokenExpirationMs() {
-        return refreshTokenExpirationMs;
+    private Claims parseClaims(String token) {
+        return jwtParser.parseSignedClaims(token).getPayload();
     }
 }

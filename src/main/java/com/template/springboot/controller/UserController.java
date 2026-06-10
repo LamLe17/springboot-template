@@ -1,24 +1,30 @@
 package com.template.springboot.controller;
 
+import com.template.springboot.dto.request.user.ChangePasswordRequest;
 import com.template.springboot.dto.request.user.CreateUserRequest;
 import com.template.springboot.dto.request.user.UpdateUserRequest;
 import com.template.springboot.dto.response.ApiResponse;
 import com.template.springboot.dto.response.PageResponse;
 import com.template.springboot.dto.response.UserResponse;
+import com.template.springboot.security.UserPrincipal;
 import com.template.springboot.service.user.UserService;
+import com.template.springboot.util.PageRequestUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Set;
+
+@Validated
 @RestController
 @RequestMapping("/api/v1/users")
 @RequiredArgsConstructor
@@ -26,54 +32,70 @@ import org.springframework.web.bind.annotation.*;
 @Tag(name = "Users", description = "User management endpoints")
 public class UserController {
 
+    /** Fields that callers are permitted to sort the user list by. */
+    private static final Set<String> ALLOWED_SORT_FIELDS =
+            Set.of("id", "username", "email", "fullName", "createdAt");
+
     private final UserService userService;
 
+    // ── Own profile ───────────────────────────────────────────────────────────
+
     @GetMapping("/me")
-    @Operation(summary = "Get current authenticated user's profile")
-    public ResponseEntity<ApiResponse<UserResponse>> getCurrentUser() {
-        return ResponseEntity.ok(ApiResponse.success(userService.getCurrentUser()));
+    @Operation(summary = "Get current user's profile")
+    public ResponseEntity<ApiResponse<UserResponse>> getProfile(
+            @AuthenticationPrincipal UserPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(userService.getProfile(principal)));
     }
 
     @PutMapping("/me")
-    @Operation(summary = "Update current authenticated user's profile")
-    public ResponseEntity<ApiResponse<UserResponse>> updateCurrentUser(
+    @Operation(summary = "Update current user's profile")
+    public ResponseEntity<ApiResponse<UserResponse>> updateProfile(
+            @AuthenticationPrincipal UserPrincipal principal,
             @Valid @RequestBody UpdateUserRequest request) {
-        UserResponse current = userService.getCurrentUser();
         return ResponseEntity.ok(ApiResponse.success(
-                userService.updateUser(current.getId(), request),
+                userService.updateProfile(principal, request),
                 "Profile updated successfully"
         ));
     }
 
+    @PatchMapping("/me/password")
+    @Operation(summary = "Change current user's password")
+    public ResponseEntity<ApiResponse<Void>> changePassword(
+            @AuthenticationPrincipal UserPrincipal principal,
+            @Valid @RequestBody ChangePasswordRequest request) {
+        userService.changePassword(principal, request);
+        return ResponseEntity.ok(ApiResponse.successNoData("Password changed successfully"));
+    }
+
+    // ── Shared (own or admin) ─────────────────────────────────────────────────
+
     @GetMapping("/{id}")
-    @PreAuthorize("hasRole('ADMIN') or #id == authentication.principal.id")
-    @Operation(summary = "Get user by ID (Admin or own profile)")
-    public ResponseEntity<ApiResponse<UserResponse>> getUserById(@PathVariable Long id) {
+    @PreAuthorize("hasRole('ADMIN') or #id == #principal.id")
+    @Operation(summary = "Get user by ID (admin or own profile only)")
+    public ResponseEntity<ApiResponse<UserResponse>> getUserById(
+            @PathVariable Long id,
+            @AuthenticationPrincipal UserPrincipal principal) {
         return ResponseEntity.ok(ApiResponse.success(userService.getUserById(id)));
     }
 
-    // ── Admin-only endpoints ──────────────────────────────────────────────────
+    // ── Admin endpoints ───────────────────────────────────────────────────────
 
     @GetMapping
     @PreAuthorize("hasRole('ADMIN')")
-    @Operation(summary = "Get all users with pagination (Admin only)")
+    @Operation(summary = "List all users with pagination (admin only)")
     public ResponseEntity<ApiResponse<PageResponse<UserResponse>>> getAllUsers(
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "10") int size,
-            @RequestParam(defaultValue = "id") String sortBy,
-            @RequestParam(defaultValue = "asc") String sortDir) {
+            @RequestParam(defaultValue = "0")    int page,
+            @RequestParam(defaultValue = "10")   int size,
+            @RequestParam(defaultValue = "id")   String sortBy,
+            @RequestParam(defaultValue = "asc")  String sortDir) {
 
-        Sort sort = sortDir.equalsIgnoreCase("desc")
-                ? Sort.by(sortBy).descending()
-                : Sort.by(sortBy).ascending();
-        Pageable pageable = PageRequest.of(page, size, sort);
-
+        Pageable pageable = PageRequestUtils.of(page, size, sortBy, sortDir, ALLOWED_SORT_FIELDS);
         return ResponseEntity.ok(ApiResponse.success(userService.getAllUsers(pageable)));
     }
 
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")
-    @Operation(summary = "Create a new user (Admin only)")
+    @Operation(summary = "Create a new user (admin only)")
     public ResponseEntity<ApiResponse<UserResponse>> createUser(
             @Valid @RequestBody CreateUserRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
@@ -82,19 +104,17 @@ public class UserController {
 
     @PutMapping("/{id}")
     @PreAuthorize("hasRole('ADMIN')")
-    @Operation(summary = "Update user by ID (Admin only)")
+    @Operation(summary = "Update user by ID (admin only)")
     public ResponseEntity<ApiResponse<UserResponse>> updateUser(
             @PathVariable Long id,
             @Valid @RequestBody UpdateUserRequest request) {
         return ResponseEntity.ok(ApiResponse.success(
-                userService.updateUser(id, request),
-                "User updated successfully"
-        ));
+                userService.updateUser(id, request), "User updated successfully"));
     }
 
     @DeleteMapping("/{id}")
     @PreAuthorize("hasRole('ADMIN')")
-    @Operation(summary = "Delete user by ID (Admin only)")
+    @Operation(summary = "Delete user by ID (admin only)")
     public ResponseEntity<ApiResponse<Void>> deleteUser(@PathVariable Long id) {
         userService.deleteUser(id);
         return ResponseEntity.ok(ApiResponse.successNoData("User deleted successfully"));
@@ -102,11 +122,9 @@ public class UserController {
 
     @PatchMapping("/{id}/toggle-status")
     @PreAuthorize("hasRole('ADMIN')")
-    @Operation(summary = "Toggle user enabled/disabled status (Admin only)")
+    @Operation(summary = "Toggle user enabled/disabled status (admin only)")
     public ResponseEntity<ApiResponse<UserResponse>> toggleUserStatus(@PathVariable Long id) {
         return ResponseEntity.ok(ApiResponse.success(
-                userService.toggleUserStatus(id),
-                "User status toggled successfully"
-        ));
+                userService.toggleUserStatus(id), "User status updated successfully"));
     }
 }

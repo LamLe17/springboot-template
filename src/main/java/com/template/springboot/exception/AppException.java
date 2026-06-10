@@ -2,6 +2,13 @@ package com.template.springboot.exception;
 
 import lombok.Getter;
 
+/**
+ * Base application exception that carries an {@link ErrorCode}.
+ *
+ * <p>Prefer throwing this or one of its subtypes from service layer code
+ * instead of Spring-framework exceptions, to keep business logic decoupled
+ * from the HTTP layer.
+ */
 @Getter
 public class AppException extends RuntimeException {
 
@@ -14,6 +21,11 @@ public class AppException extends RuntimeException {
 
     public AppException(ErrorCode errorCode, String message) {
         super(message);
+        this.errorCode = errorCode;
+    }
+
+    public AppException(ErrorCode errorCode, String message, Throwable cause) {
+        super(message, cause);
         this.errorCode = errorCode;
     }
 }

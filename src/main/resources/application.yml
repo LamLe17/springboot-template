@@ -32,19 +32,25 @@ spring:
 
 server:
   port: 8080
-  servlet:
-    context-path: /
   error:
-    include-message: always
-    include-binding-errors: always
+    include-message: never          # Don't leak stack traces in production
+    include-binding-errors: never
 
-# JWT Configuration
+# ── JWT ───────────────────────────────────────────────────────────────────────
+# Override jwt.secret in production via environment variable:
+#   JWT_SECRET=<your-256-bit-base64-key>
 jwt:
   secret: 404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970
   access-token-expiration-ms: 900000       # 15 minutes
   refresh-token-expiration-ms: 604800000   # 7 days
 
-# Swagger / OpenAPI
+# ── CORS ──────────────────────────────────────────────────────────────────────
+cors:
+  allowed-origins:
+    - "http://localhost:3000"
+    - "http://localhost:4200"
+
+# ── OpenAPI / Swagger ─────────────────────────────────────────────────────────
 springdoc:
   api-docs:
     path: /api-docs
@@ -55,19 +61,7 @@ springdoc:
     disable-swagger-default-url: true
   show-actuator: false
 
-# Logging
-logging:
-  level:
-    root: INFO
-    com.template.springboot: DEBUG
-    org.springframework.security: DEBUG
-  pattern:
-    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
-    file: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
-  file:
-    name: logs/application.log
-
-# Management / Actuator
+# ── Actuator ──────────────────────────────────────────────────────────────────
 management:
   endpoints:
     web:
@@ -85,3 +79,11 @@ info:
     name: Spring Boot Template
     version: 1.0.0
     description: Production-ready Spring Boot Template with JWT Auth
+
+# ── Logging ───────────────────────────────────────────────────────────────────
+logging:
+  level:
+    root: INFO
+    com.template.springboot: DEBUG
+    org.springframework.security: INFO
+  config: classpath:logback-spring.xml

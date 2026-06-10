@@ -21,6 +21,10 @@ jwt:
   access-token-expiration-ms: 900000
   refresh-token-expiration-ms: 604800000
 
+cors:
+  allowed-origins:
+    - "http://localhost:*"
+
 logging:
   level:
     root: WARN

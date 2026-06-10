@@ -3,8 +3,16 @@ package com.template.springboot.dto.response;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.*;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
+/**
+ * Standard API response envelope.
+ *
+ * <p>Every HTTP response body is wrapped in this structure so that clients
+ * always receive a consistent shape, regardless of success or failure.
+ *
+ * @param <T> the type of the {@code data} payload (use {@code Void} for no data)
+ */
 @Data
 @Builder
 @NoArgsConstructor
@@ -20,7 +28,7 @@ public class ApiResponse<T> {
     private T data;
 
     @Builder.Default
-    private LocalDateTime timestamp = LocalDateTime.now();
+    private Instant timestamp = Instant.now();
 
     // ── Static factory methods ────────────────────────────────────────────────
 
